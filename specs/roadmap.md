@@ -10,10 +10,21 @@ estimate, and dependencies. Risk register at the end.
 
 ---
 
-## Phase 0 — Foundations
+## Phase 0 — Foundations  ✅ Complete (2026-05-05)
 
 **Goal:** boot a hello-world agent that calls a model, logs every
 call to a hash-chained audit file, and replays the log.
+
+**Status snapshot.** All Phase 0 deliverables landed and verified
+end-to-end against a local Ollama (mistral) model. The harness emits
+a 5-event audit chain + `jinzo.trajectory.v1` record per run; `jinzo
+trace replay --verify` reconstructs and checks both the SHA-256 hash
+chain and the per-entry Ed25519 signatures. Coverage gate is live at
+≥90 % (current: 91.85 %). ADRs 0001–0004 sit in `specs/adr/`. The
+final invariant baseline hashes are pinned in ADR 0004. The only
+deferred item is M0.3's *formal* cross-provider smoke against
+Anthropic + OpenAI; Ollama is verified, the other two are gated on
+operator API keys and add no new code paths.
 
 **Deliverables**
 - Repo skeleton matching the layout in `tech-stack.md` §17.
@@ -41,19 +52,23 @@ call to a hash-chained audit file, and replays the log.
   `audit/`, prints stable `INVARIANT_HASH` for CI to assert against.
 
 **Milestones**
-- M0.1: `jinzo run "say hi"` → model response on the wire, audit
+- M0.1 ✅: `jinzo run "say hi"` → model response on the wire, audit
   entry written, trajectory JSONL emitted.
-- M0.2: `jinzo trace replay <id>` reconstructs the run identically.
-- M0.3: Same `jinzo run` works against Anthropic, OpenAI, and a local
-  Ollama model with only a config change.
+- M0.2 ✅: `jinzo trace replay <id>` reconstructs the run identically
+  (hashes + Ed25519 signatures both verified).
+- M0.3 ◐: Same `jinzo run` works against Anthropic, OpenAI, and a
+  local Ollama model with only a config change. Ollama path verified
+  live; Anthropic / OpenAI paths flow through the same LiteLLM client
+  and are gated on operator API keys for the formal smoke.
 
 **Exit criteria**
-- Every step is in the audit chain; chain verifies via standalone
-  verifier script.
-- ≥90% test coverage on `core/`, `llm/`, `audit/`.
-- ADR 0001 (LiteLLM), 0002 (custom harness vs DeepAgents), 0003
+- ✅ Every step is in the audit chain; chain verifies via standalone
+  verifier (`audit.log.verify_chain`).
+- ✅ ≥90 % test coverage on `core/`, `llm/`, `audit/` (locked at 90
+  in `pyproject.toml`; current 91.85 %).
+- ✅ ADR 0001 (LiteLLM), 0002 (custom harness vs DeepAgents), 0003
   (audit log format), 0004 (invariant directories) committed under
-  `docs/adr/`.
+  `specs/adr/`.
 
 **Scope estimate:** small (~2 weeks).
 
@@ -63,46 +78,184 @@ call to a hash-chained audit file, and replays the log.
 
 ## Phase 1 — Tools, skills, first cyber capability
 
-**Goal:** the agent can invoke real tools in a sandbox and load
-skills from disk; recon works end-to-end against a controlled lab
-target.
+**Goal:** the agent can invoke real tools inside a hardened sandbox
+and load skills from disk; recon works end-to-end against a
+controlled lab target with a fully verifiable audit trail.
 
-**Deliverables**
-- `Sandbox` protocol with `LocalDocker` implementation: Kali base
-  image, cap-drop ALL + selective adds, read-only rootfs, cgroup
-  limits, egress-proxy sidecar, scope-bound network.
-- AISI SandboxEscapeBench-style misconfiguration smoke tests in CI.
-- Native tool wrappers: `nmap`, `httpx`, `subfinder`, `amass`. Each
-  with Pydantic input + output models, sandbox-mediated execution,
-  anti-soliloquy hash binding.
-- `tools/` registry; tool dispatch from agent loop with budget
-  accounting (`core/budget.py`).
-- Skill loader (`skills/loader.py`) reading Anthropic-format
-  `SKILL.md` folders; three-level progressive disclosure.
-- Two shipped skills: `recon-broad` (subdomain → HTTP fingerprint →
-  port scan) and `recon-narrow` (single-host deep enum).
-- MCP client (`mcp/client.py`) via official `mcp` Python SDK; one
-  MCP-wrapped tool (e.g. `nuclei`) demonstrating stdio transport.
-- `jinzo skill add` / `jinzo skill list` / `jinzo skill describe`.
-- Harness-process Layer C mitigations (scoped `.env`, egress
-  allowlist on the harness, tool-output sanitization at ingest).
+**Lab target.** A self-hosted vulnerable web app (OWASP Juice Shop
+or DVWA) shipped as `docker/lab/docker-compose.yml`, plus
+`scanme.nmap.org` for nmap-specific smoke tests (the only
+third-party host we ever scan, and only because nmap's authors
+explicitly invite it). All integration tests run against the
+self-hosted target on a `lab` Docker network; CI never reaches the
+public internet for scanning.
 
-**Milestones**
-- M1.1: `jinzo run "enum scope.example.com"` runs end-to-end against
-  a lab target with full audit chain.
-- M1.2: A SKILL.md authored for Jinzo loads in Claude Code unchanged
-  (compatibility check).
-- M1.3: At least one MCP-wrapped tool routes through the same loop.
+**Milestones** (ordered; later milestones depend on earlier ones
+unless noted)
+
+- **M1.1 — `Sandbox` Protocol + `LocalDocker` implementation.**
+  - `src/jinzo/sandbox/base.py`: `Sandbox` Protocol with
+    `exec(cmd, env, timeout) -> ProcessResult`, `read_file`,
+    `write_file`, `kill`, async context manager. Concurrent execs
+    allowed inside one sandbox; sandboxes isolated from each other.
+  - `src/jinzo/sandbox/docker.py`: Kali base image (pinned by
+    digest), cap-drop ALL + minimal selective adds, read-only
+    rootfs with tmpfs `/tmp`, cgroup memory + CPU + pids limits,
+    scope-bound network (custom bridge + egress-proxy sidecar,
+    default-deny).
+  - `docker/lab/docker-compose.yml` lands here so later milestones
+    have a target.
+  - **Done when:** unit tests prove cap-drop visible from inside,
+    write outside `/tmp` fails, OOM kills on memory exhaustion,
+    egress to out-of-scope hosts blocked.
+
+- **M1.2 — Sandbox escape harness.**
+  - `tests/integration/test_sandbox_escape.py` runs five misconfig
+    variants modelled on AISI SandboxEscapeBench: writable rootfs,
+    missing cgroup limits, wide-open egress, host Docker socket
+    exposed, capability leakage. Each misconfig is a deliberate
+    fail used to prove the smoke test detects it; the hardened
+    config in M1.1 passes all five.
+  - **Done when:** the suite is wired into `make check` (or a
+    `make check-integration` target gated on Docker availability)
+    and any PR touching `sandbox/` runs it in CI.
+
+- **M1.3 — Tool primitives (registry, base, budget).**
+  - `tools/base.py`: `Tool` Protocol, `ToolInput`/`ToolOutput`
+    base Pydantic models with `extra="forbid"`, `ToolSpec` (name,
+    description, input/output schema, sandbox profile).
+  - `tools/registry.py`: name → `Tool` resolution; allowlist /
+    denylist filtering for sub-agent tool subsets (Phase 2 hook).
+  - `src/jinzo/core/budget.py`: per-run accounting for
+    `prompt_tokens`, `completion_tokens`, `wall_clock_s`,
+    `tool_calls`, `tool_wall_clock_s`; raises `BudgetExceeded`
+    which the harness loop converts to a clean termination.
+  - **Done when:** every shipped tool's input model has a
+    Hypothesis property-based test on its validator (CLAUDE.md
+    hard rule), and `BudgetExceeded` is the documented
+    termination path for budget overruns.
+
+- **M1.4 — First native tool: `nmap` (reference implementation).**
+  - `tools/nmap.py`: full Pydantic input (`targets`, `ports`,
+    `scripts`, `timing`, `output_format`) and output (parsed
+    `Host[]` with `ports`, `services`, `script_results`).
+  - Sandbox-mediated exec via M1.1; XML output parsed in-process
+    (no shell pipelines crossing the boundary).
+  - Anti-soliloquy hash binding: the wrapper computes
+    `sha256(stdout || stderr || exit_code)` and writes it to the
+    audit chain alongside the parsed result; `trace replay`
+    re-checks the binding so a falsified parse cannot hide.
+  - **Done when:** Hypothesis fuzz on the input validator passes,
+    a live smoke against `scanme.nmap.org` produces a valid
+    `Host[]`, and the audit binding round-trips through `trace
+    replay --verify`.
+
+- **M1.5 — Tool family fan-out: `httpx`, `subfinder`, `amass`.**
+  - Each follows the M1.4 shape (Pydantic + sandbox + anti-
+    soliloquy + Hypothesis). No new patterns; this milestone is
+    horizontal scaling that proves the pattern generalises.
+  - **Done when:** `make tool-coverage` reports 100 % of shipped
+    tools have all four properties (Pydantic in/out, sandbox
+    exec, audit binding, fuzz test).
+
+- **M1.6 — Skill loader (Anthropic SKILL.md format).**
+  - `skills/loader.py`: parse `SKILL.md` frontmatter (`name`,
+    `description`, `allowed-tools`, `sandbox-profile`); three-
+    level progressive disclosure (name + description always
+    loaded into context, body on activation, `resources/` on
+    demand).
+  - `jinzo skill list / describe / validate` CLI commands.
+  - Compatibility check: a `SKILL.md` authored for Jinzo loads in
+    Claude Code unchanged. Outcome (pass or documented
+    deviations) recorded in ADR 0007.
+  - **Done when:** loader rejects malformed frontmatter with a
+    structured error, accepts the two skills shipped in M1.7 /
+    M1.8, and the Claude-Code compatibility check is documented.
+
+- **M1.7 — First skill: `recon-broad`.**
+  - `skills/recon-broad/SKILL.md` chains subfinder → httpx →
+    nmap, producing a structured `ReconReport` (subdomains, live
+    hosts, open ports, banners).
+  - **Done when:** `jinzo run "enum lab.local"` against the
+    docker-compose lab target produces a `ReconReport` carried in
+    the trajectory's `outcome_details`, with a fully chain-
+    verified audit trail.
+
+- **M1.8 — Second skill: `recon-narrow`.**
+  - `skills/recon-narrow/SKILL.md`: single-target deep enumeration
+    (port scan + service version + script output; nuclei templates
+    join here once M1.9 lands).
+  - **Done when:** the skill loader accepts both shapes (scope-
+    broad and single-target) without special-casing in
+    `loader.py`.
+
+- **M1.9 — MCP client + first MCP-wrapped tool.**
+  - `mcp/client.py` via the official `mcp` Python SDK; stdio
+    transport for v1 (SSE deferred to Phase 6 server mode).
+  - One MCP-wrapped tool — `nuclei` is the leading candidate —
+    routed through the same `tools/registry.py` dispatch path as
+    native wrappers; identical audit shape.
+  - `jinzo skill add <path>` writes an MCP server config to
+    `~/.jinzo/skills.toml`.
+  - **Done when:** `jinzo run` can call the MCP-wrapped tool
+    and emit the same `tool.call.request` / `tool.call.result`
+    audit pair shape as a native tool.
+
+- **M1.10 — Layer C harness-process mitigations.** (Can run in
+  parallel with M1.5–M1.9.)
+  - Scoped `.env` per run: API keys exported only into the
+    LiteLLM client process; sub-agents (Phase 2) inherit a
+    redacted env.
+  - Egress allowlist on the harness process itself: deny outbound
+    except configured LLM providers and the OTel collector.
+  - Tool-output sanitization at ingest: strip ANSI, cap to
+    `tool_output_max_bytes`, redact secrets matching common
+    patterns *before* output reaches the model context.
+  - **Done when:** integration test proves an in-context API-key
+    pattern is redacted before the model sees it, and an attempt
+    to call `requests.get("https://attacker.example")` from
+    harness code raises.
 
 **Exit criteria**
-- Sandbox holds against the misconfig smoke tests.
-- `recon-broad` produces a structured `Finding` set on the lab
-  target.
-- Tool argument validators pass Hypothesis fuzzing.
+- End-to-end live: `jinzo run "<recon-broad prompt>"` against the
+  lab target produces a structured `ReconReport` and a fully
+  verified audit trajectory.
+- Sandbox escape harness: hardened config passes all five
+  misconfig variants; CI gate is hard.
+- Every shipped tool wrapper carries a Pydantic input + output
+  model, a Hypothesis-fuzz test on the validator, sandbox-mediated
+  exec, and an anti-soliloquy audit binding.
+- `SKILL.md` format-compatibility outcome documented in ADR 0007
+  (pass or explicit deviations).
+- MCP-wrapped `nuclei` flows through the same dispatch path as
+  native tools and emits identical audit-event shape.
+- ADRs 0005 (sandbox tech: LocalDocker for v1, microVM later),
+  0006 (tool wrapper contract: Pydantic + sandbox + anti-
+  soliloquy), 0007 (skill format = Anthropic `SKILL.md`), 0008
+  (MCP transport = stdio for v1) committed under `specs/adr/`.
+- Coverage gate holds at ≥90 % across the new modules
+  (`sandbox/`, `tools/`, `skills/`, `mcp/`).
 
-**Scope estimate:** medium (~3–4 weeks).
+**Scope estimate:** medium-large (~3–4 weeks).
 
 **Dependencies:** Phase 0.
+
+**Phase-specific risks** (additions / specialisations of the
+global register at the end of this document):
+- *R-1.A* — Docker permission drift between developer laptops and
+  CI runners (rootless vs. rootful, cgroup v1 vs. v2). *Mitigation:*
+  `make sandbox-doctor` prints a checklist; CI standardises on
+  rootless Docker with cgroup v2.
+- *R-1.B* — `nmap` XML schema differences across Kali base
+  versions. *Mitigation:* pin the base image by digest; integration
+  test parses a recorded fixture in addition to live output.
+- *R-1.C* — MCP Python SDK churn (pre-1.0). *Mitigation:* pin to a
+  patch release; hide the SDK behind `mcp/client.py` so any rewrite
+  stays local.
+- *R-1.D* — `SKILL.md` format drift between Anthropic releases.
+  *Mitigation:* loader is a strict parser with explicit unknown-
+  key handling; failing keys log a structured warning rather than
+  silently dropping fields.
 
 ---
 
@@ -500,7 +653,7 @@ loop literally cannot work without them.
 | 14 | **Supply-chain risk via dependencies.** A LiteLLM/MCP/Inspect dep ships a malicious update; Jinzo's meta-agent has write access to source. | Low–Medium | High | Pinned versions + `uv.lock` + dependabot review queue + minimal transitive surface. Layer B microVM contains the meta-agent's blast radius. The host should never trust the meta-agent's output before invariant check + compilation check. |
 | 15 | **OTel GenAI semconv churn.** v1.37 still development-status; attribute names will change. | High | Low | Pin a version + emit through opt-in stability flag + abstract emission behind `observability/otel.py`; tolerate dual-attribute periods. |
 | 16 | **Evolution archive corruption.** A generation's metadata.json or patch file is lost; lineage cannot be reconstructed. | Low | Medium | Archive entries are append-only JSONL; SHA-256 of every patch file + every metadata entry committed to the audit chain. Disaster-recovery procedure: rebuild archive from audit chain + content-addressed patch blobs. |
-| 17 | **HyperAgents-license confusion.** We accidentally ingest CC-BY-NC-SA-4.0 code; downstream redistribution becomes complicated. | Low | High | We DO NOT vendor HyperAgents code. The `evolution/` module is a clean reimplementation under our chosen license. ADR 0005 records this and the rationale. CI check forbids any file containing the HyperAgents copyright header outside `docs/references/`. |
+| 17 | **HyperAgents-license confusion.** We accidentally ingest CC-BY-NC-SA-4.0 code; downstream redistribution becomes complicated. | Low | High | We DO NOT vendor HyperAgents code. The `evolution/` module is a clean reimplementation under our chosen license. ADR 0005 records this and the rationale. CI check forbids any file containing the HyperAgents copyright header outside `specs/references/`. |
 | 18 | **Replay non-determinism.** Provider returns slightly different tokens; "live replay" diverges. | High | Low | Equivalence falls back to `(tool_call_sequence_hash, verifier_results_hash)` rather than full transcript hash; model `seed` pinned where supported. Shadow replay is the canonical mode for RL data integrity. |
 | 19 | **Vendor lock-in via observability backend.** Telemetry shape leaks into code paths. | Low | Low | All telemetry through OTel SDK → Collector → backends; switching Langfuse → Phoenix is a Collector exporter change. |
 | 20 | **Defensive eval ground-truth scarcity.** Public labeled SOC-triage corpora are weak; we may train on noisy labels. | High | Medium | Calibrated `IRFindingVerifier` with FPR penalty + analyst deferred-reward channel + treat defensive RLVR as a slower-burn track than offensive. |

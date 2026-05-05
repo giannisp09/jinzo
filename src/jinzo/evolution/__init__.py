@@ -10,5 +10,5 @@ orchestration logic, and the meta-agent's own code — is fair game
 
 We DO NOT vendor HyperAgents code (CC-BY-NC-SA-4.0). This package is a
 clean reimplementation under our chosen license; HyperAgents is cited
-as reference architecture in ``docs/adr/0005-evolution-loop.md``.
+as reference architecture in ``specs/adr/0005-evolution-loop.md``.
 """

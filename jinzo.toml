@@ -1,0 +1,49 @@
+# Jinzo runtime configuration. See ``specs/tech-stack.md`` §15.
+#
+# Layered precedence (highest first):
+#   1. CLI args
+#   2. Process environment (``JINZO_*`` with ``__`` nesting)
+#   3. ``.env`` file
+#   4. ``${XDG_CONFIG_HOME:-~/.config}/jinzo/jinzo.toml`` (per-user)
+#   5. This file (project-local)
+#   6. Built-in defaults
+#
+# Secrets (provider API keys, Langfuse keys) belong in ``.env`` — see
+# ``.env.example`` — not here. This file is committed to source control.
+
+schema_version = "1"
+
+# ─── Agent loop ────────────────────────────────────────────────────
+[agent]
+default_model    = "anthropic/claude-sonnet-4-5"
+fallback_models  = ["openai/gpt-5", "ollama/qwen2.5-coder:32b"]
+max_steps        = 50
+max_cost_usd     = 5.00
+
+# ─── Layer A: tool-execution sandbox (tech-stack.md §11) ───────────
+[sandbox.tool_exec]
+backend          = "docker"
+image            = "kalilinux/kali-rolling"
+egress_allowlist = ["10.10.10.0/24", "scope.example.com"]
+runtime          = "runc"          # "runsc" enables gVisor
+
+# ─── Layer B: meta-agent sandbox (HyperAgents pattern) ─────────────
+[sandbox.meta_agent]
+backend                = "microsandbox"   # or "e2b" or "docker"
+generation_timeout_sec = 21600
+
+# ─── Evolutionary self-improvement (tech-stack.md §10) ─────────────
+[evolution]
+parent_selection      = "score_prop"      # or "random"
+staged_eval_threshold = 0.0
+max_generations       = 50
+invariant_dirs        = ["verifiers/", "audit/"]
+
+# ─── Engagement scope (tech-stack.md §15; risk #7) ─────────────────
+# An engagement defines the legal/ethical boundary of a run. Every
+# tool input is checked against this scope; egress is firewalled to
+# match. Replace before running against any non-fixture target.
+[engagement]
+name        = "demo-engagement"
+scope_cidrs = ["10.10.10.0/24"]
+scope_hosts = ["scope.example.com", "*.scope.example.com"]

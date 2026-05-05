@@ -787,7 +787,8 @@ jinzo/
 ├── docker/                        # custom Kali image, egress-proxy
 ├── tools/
 │   └── check_invariants.py        # CI guard
-├── docs/adr/
+├── specs/                         # mission, tech-stack, roadmap, ADRs
+│   └── adr/
 └── tests/
     ├── unit/
     ├── integration/
@@ -839,7 +840,7 @@ read-write.
 - **HyperAgents license is CC-BY-NC-SA-4.0** (non-commercial,
   share-alike). We DO NOT vendor their code; we read it as reference
   and reimplement under our chosen license. Cite in
-  `docs/adr/0005-evolution-loop.md`.
+  `specs/adr/0005-evolution-loop.md`.
 - **CAI source-available license** prohibits vendoring; reference only.
 - **LiteLLM moves fast** — pin a minor version; review release notes;
   Anthropic beta headers and OpenAI Responses-API routing shift
