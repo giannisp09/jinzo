@@ -26,6 +26,18 @@ backend          = "docker"
 image            = "kalilinux/kali-rolling"
 egress_allowlist = ["10.10.10.0/24", "scope.example.com"]
 runtime          = "runc"          # "runsc" enables gVisor
+# cgroup limits applied per sandbox (M1.1). Values are tight by
+# default; bump in per-skill SKILL.md frontmatter if a tool legitimately
+# needs more.
+memory_mb        = 1024
+cpus             = 2.0
+pids             = 256
+tmpfs_mb         = 256
+network          = "jinzo-egress"  # project-private bridge
+# Egress proxy URL (tinyproxy in docker/egress-proxy/). Leave commented
+# for deny-all-no-egress; set when the engagement permits external
+# scanning.
+# egress_proxy_url = "http://proxy.jinzo.internal:8118"
 
 # ─── Layer B: meta-agent sandbox (HyperAgents pattern) ─────────────
 [sandbox.meta_agent]

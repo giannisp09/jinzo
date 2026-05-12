@@ -142,8 +142,30 @@ def get_tracer(name: str = SERVICE_NAME) -> Tracer:
 # ─── Langfuse ─────────────────────────────────────────────────────
 
 
+def _langfuse_callback_works() -> bool:
+    """Pre-flight LiteLLM's LangFuseLogger init.
+
+    LiteLLM instantiates LangFuseLogger lazily on the first model
+    call, so a version skew between litellm and the langfuse SDK
+    surfaces as a crash inside the first turn rather than at boot.
+    We import + construct the logger here so any incompatibility
+    fails *before* the callback is registered; the caller logs and
+    falls back to "no langfuse".
+    """
+    try:
+        from litellm.integrations.langfuse.langfuse import (  # noqa: PLC0415
+            LangFuseLogger,
+        )
+
+        LangFuseLogger()  # type: ignore[no-untyped-call]
+    except Exception:
+        return False
+    return True
+
+
 def configure_langfuse() -> bool:
-    """Wire LiteLLM → Langfuse success callback, if env keys are present.
+    """Wire LiteLLM → Langfuse success callback, if env keys are present
+    and the SDKs on disk are mutually compatible.
 
     Returns ``True`` iff the callback was installed. No-op otherwise so
     Jinzo runs against any LLM provider with zero observability config.
@@ -156,6 +178,17 @@ def configure_langfuse() -> bool:
         and os.environ.get("LANGFUSE_SECRET_KEY")
     )
     if not have_keys:
+        return False
+    if not _langfuse_callback_works():
+        # Swallow rather than crash: the user's LangFuse keys are set
+        # but the installed SDK pair is incompatible. Surfacing this as
+        # a structlog warning lets the operator see it without losing
+        # the run.
+        structlog.get_logger().warning(
+            "langfuse.callback.disabled",
+            reason="litellm/langfuse SDK incompatibility",
+            hint="check `uv pip show litellm langfuse` versions",
+        )
         return False
     callbacks = list(getattr(litellm, "success_callback", []) or [])
     if "langfuse" not in callbacks:

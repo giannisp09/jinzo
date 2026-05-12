@@ -11,6 +11,7 @@ import pytest
 
 from audit.log import read_blob, read_entries, verify_chain
 from jinzo.core.agent import Agent, default_runs_root
+from jinzo.core.budget import Budget
 from jinzo.core.trajectory import read_trajectory
 from jinzo.llm.client import Client
 
@@ -261,6 +262,47 @@ async def test_system_prompt_appears_in_messages(patch_litellm, runs_root: Path)
     ]
 
 
+async def test_history_is_prepended_to_messages(patch_litellm, runs_root: Path) -> None:
+    """``history`` lets a REPL feed prior turns to the model. Order
+    must be: optional system → history (in order) → current prompt."""
+    install, captured = patch_litellm
+    install(_fake_response)
+
+    agent = _make_agent(runs_root)
+    history = [
+        {"role": "user", "content": "turn 1"},
+        {"role": "assistant", "content": "reply 1"},
+    ]
+    await agent.run(
+        "turn 2",
+        system_prompt="you are jinzo",
+        history=history,
+    )
+
+    assert captured["messages"] == [
+        {"role": "system", "content": "you are jinzo"},
+        {"role": "user", "content": "turn 1"},
+        {"role": "assistant", "content": "reply 1"},
+        {"role": "user", "content": "turn 2"},
+    ]
+
+
+async def test_history_none_is_equivalent_to_no_history(
+    patch_litellm, runs_root: Path
+) -> None:
+    """``history=None`` is the default and must behave exactly like the
+    pre-change single-turn call — no extra messages slipped in."""
+    install, captured = patch_litellm
+    install(_fake_response)
+
+    agent = _make_agent(runs_root)
+    await agent.run("user prompt", history=None)
+
+    assert captured["messages"] == [
+        {"role": "user", "content": "user prompt"},
+    ]
+
+
 async def test_empty_response_marked_as_empty_outcome(
     patch_litellm, runs_root: Path
 ) -> None:
@@ -273,6 +315,66 @@ async def test_empty_response_marked_as_empty_outcome(
     traj = read_trajectory(result.run_dir / "trajectory")
     assert traj.outcome == "empty"
     assert traj.termination_reason == "length"
+
+
+# ─── Budget integration (M1.3) ────────────────────────────────────
+
+
+async def test_run_records_into_provided_budget(patch_litellm, runs_root: Path) -> None:
+    install, _ = patch_litellm
+    install(lambda: _fake_response(prompt_tokens=20, completion_tokens=15))
+
+    agent = _make_agent(runs_root)
+    budget = Budget()
+    result = await agent.run("hi", budget=budget)
+
+    assert result.budget is not None
+    assert result.budget.prompt_tokens == 20
+    assert result.budget.completion_tokens == 15
+    assert result.outcome == "success"
+    assert result.termination_reason == "stop"
+
+
+async def test_run_finalises_cleanly_on_budget_exceeded(
+    patch_litellm, runs_root: Path
+) -> None:
+    """A budget cap tripped during ``record_model_call`` must NOT
+    crash the run — the agent finalises with ``outcome=
+    "budget_exceeded"`` and writes a ``budget.exceeded`` audit
+    entry so the operator can tell which axis fired."""
+    install, _ = patch_litellm
+    install(lambda: _fake_response(prompt_tokens=200, completion_tokens=100))
+
+    agent = _make_agent(runs_root)
+    budget = Budget(max_cost_usd=5.00, max_prompt_tokens=50)
+    result = await agent.run("hi", budget=budget)
+
+    assert result.outcome == "budget_exceeded"
+    assert result.termination_reason == "budget_exceeded"
+    assert result.budget is not None
+    assert result.budget.prompt_tokens == 200
+
+    entries = read_entries(result.run_dir / "audit")
+    types = [e.event_type for e in entries]
+    assert "budget.exceeded" in types
+    # Find the matching payload.
+    exceeded = next(e for e in entries if e.event_type == "budget.exceeded")
+    payload = json.loads(read_blob(result.run_dir / "audit", exceeded.payload_hash))
+    assert payload["axis"] == "prompt_tokens"
+    assert payload["limit"] == 50
+
+
+async def test_run_without_budget_keeps_legacy_behaviour(
+    patch_litellm, runs_root: Path
+) -> None:
+    install, _ = patch_litellm
+    install(_fake_response)
+
+    agent = _make_agent(runs_root)
+    result = await agent.run("hi")
+
+    assert result.budget is None
+    assert result.termination_reason == "stop"
 
 
 # ─── Misc ─────────────────────────────────────────────────────────

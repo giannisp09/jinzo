@@ -209,9 +209,13 @@ make invariants    # print INVARIANT_HASH for verifiers/ and audit/
 make clean         # caches + build artefacts (keeps .venv)
 ```
 
-The full test suite runs in seconds against mocked LiteLLM. There is
-no integration suite yet (Phase 1 brings sandboxes); you can run a
-live smoke against Ollama by hand as shown in **Quick start**.
+The full test suite runs in seconds against mocked LiteLLM. The
+sandbox integration suite (`tests/integration/`) is gated on
+`JINZO_INTEGRATION=1` and a reachable docker daemon — run it with
+`make test-integration`. `make sandbox-doctor` prints a structured
+diagnosis of the docker host config (cgroup version, network,
+image, egress-proxy) before you run integration tests, so a
+misconfigured laptop is flagged up front.
 
 ---
 

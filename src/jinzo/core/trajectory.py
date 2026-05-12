@@ -149,6 +149,22 @@ class Trajectory(_StrictModel):
     outcome: str | None = None  # "success" | "failure" | "abort" | "timeout" | ...
     termination_reason: str | None = None
     audit: AuditWindow | None = None
+    outcome_kind: str | None = Field(
+        default=None,
+        description=(
+            "Routing tag for ``outcome_details`` consumers — e.g. "
+            "``recon_report`` for an M1.7 ReconReport. ``None`` when "
+            "the run produced no structured outcome (single-turn chat)."
+        ),
+    )
+    outcome_details: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Skill- or task-specific structured outcome. The shape is "
+            "addressed by ``outcome_kind`` so consumers know which "
+            "Pydantic model to reconstruct (e.g. ``ReconReport``)."
+        ),
+    )
 
 
 # ─── Writer ───────────────────────────────────────────────────────
@@ -221,13 +237,21 @@ class TrajectoryWriter:
         termination_reason: str | None = None,
         reward: Reward | None = None,
         audit: AuditWindow | None = None,
+        outcome_kind: str | None = None,
+        outcome_details: dict[str, Any] | None = None,
     ) -> Trajectory:
         """Emit the canonical ``trajectory.jsonl`` line and return the record."""
         if self._finalized:
             raise RuntimeError("trajectory already finalized")
         async with self._lock:
             return await asyncio.to_thread(
-                self._finalize_sync, outcome, termination_reason, reward, audit
+                self._finalize_sync,
+                outcome,
+                termination_reason,
+                reward,
+                audit,
+                outcome_kind,
+                outcome_details,
             )
 
     def _finalize_sync(
@@ -236,12 +260,16 @@ class TrajectoryWriter:
         termination_reason: str | None,
         reward: Reward | None,
         audit: AuditWindow | None,
+        outcome_kind: str | None,
+        outcome_details: dict[str, Any] | None,
     ) -> Trajectory:
         self._traj.ended_at = utc_iso()
         self._traj.outcome = outcome
         self._traj.termination_reason = termination_reason
         self._traj.reward = reward
         self._traj.audit = audit
+        self._traj.outcome_kind = outcome_kind
+        self._traj.outcome_details = outcome_details
 
         with self._traj_path.open("a", encoding="utf-8") as f:
             f.write(self._traj.model_dump_json() + "\n")

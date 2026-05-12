@@ -135,28 +135,60 @@ unless noted)
     hard rule), and `BudgetExceeded` is the documented
     termination path for budget overruns.
 
-- **M1.4 — First native tool: `nmap` (reference implementation).**
-  - `tools/nmap.py`: full Pydantic input (`targets`, `ports`,
-    `scripts`, `timing`, `output_format`) and output (parsed
-    `Host[]` with `ports`, `services`, `script_results`).
-  - Sandbox-mediated exec via M1.1; XML output parsed in-process
-    (no shell pipelines crossing the boundary).
-  - Anti-soliloquy hash binding: the wrapper computes
-    `sha256(stdout || stderr || exit_code)` and writes it to the
-    audit chain alongside the parsed result; `trace replay`
-    re-checks the binding so a falsified parse cannot hide.
-  - **Done when:** Hypothesis fuzz on the input validator passes,
-    a live smoke against `scanme.nmap.org` produces a valid
-    `Host[]`, and the audit binding round-trips through `trace
-    replay --verify`.
+- **M1.4 — First native tool: `bash` (the default tool).**
+  Per the tool-system inversion in `tech-stack.md` §6, the harness
+  ships *one* general tool — `bash` — rather than per-binary
+  wrappers (nmap, ffuf, httpx, …). The model already knows how to
+  drive Kali; the harness's job is to make sure the call lands in
+  the sandbox, carries a tamper-evident hash, and respects
+  engagement scope.
+  - `src/jinzo/tools/bash.py`: Pydantic input
+    (`argv: list[str]` — never a shell string; the harness never
+    invokes a shell), `cwd: str | None`, `timeout_s: int`,
+    `stdin: bytes | None`. Pydantic output inherits `ToolOutput`
+    from M1.3 — `output_hash`, `exit_code`, `duration_ms`,
+    `timed_out`, plus `stdout` and `stderr` as bounded byte
+    payloads (truncated + content-addressed in the audit blob
+    when over a configurable cap).
+  - Sandbox-mediated exec via M1.1's `Sandbox.exec`. Anti-soliloquy
+    hash binding via `compute_output_hash(stdout, stderr,
+    exit_code)`; `trace replay --verify` re-derives the hash from
+    the recorded blob.
+  - Validator does the security work: scope check on hostnames
+    and CIDRs in `argv` against the engagement, optional binary
+    allowlist/denylist (per-skill `allowed-tools` honoured by the
+    skill loader in M1.6), timeout cap, refusal of obvious
+    shell-interpreter strings (e.g. `argv[0] in {"sh", "bash",
+    "zsh"}` with `-c`).
+  - Hypothesis property test on the input validator (CLAUDE.md
+    hard rule), proving the "only two outcomes" invariant from
+    ADR 0006.
+  - **Done when:** the Hypothesis fuzz passes, a live smoke runs
+    `nmap -sV -oX - scanme.nmap.org` *through `bash`* inside the
+    hardened sandbox, the parsed XML round-trips through `trace
+    replay --verify`, and an out-of-scope target is refused at
+    the validator before reaching the sandbox.
 
-- **M1.5 — Tool family fan-out: `httpx`, `subfinder`, `amass`.**
-  - Each follows the M1.4 shape (Pydantic + sandbox + anti-
-    soliloquy + Hypothesis). No new patterns; this milestone is
-    horizontal scaling that proves the pattern generalises.
-  - **Done when:** `make tool-coverage` reports 100 % of shipped
-    tools have all four properties (Pydantic in/out, sandbox
-    exec, audit binding, fuzz test).
+- **M1.5 — Specialised tools (only when truly required).**
+  This milestone is *not* "wrap every binary"; per `tech-stack.md`
+  §6 the bias is against per-binary wrappers. M1.5 is the
+  exception window: a separate `Tool` lands only when one of three
+  criteria holds, each requiring an ADR entry.
+  - **Persistent stateful sessions** (the EnIGMA pattern):
+    `gdb`, `msfconsole`, `sqlmap` interactive, `nc`. Process state
+    that must survive across multiple agent turns. ADR 0009 will
+    record the session-lifecycle contract when the first such
+    tool lands.
+  - **Structured-output parsing the model demonstrably
+    mishandles** (only after evidence from M1.4 / M1.7 smoke
+    runs). A focused parser tool reads a sandbox file path
+    produced by `bash` and emits a typed Pydantic record;
+    sandbox boundary unchanged.
+  - **Anything bash cannot express** (binary protocols, libraries
+    with in-process stateful Python objects).
+  - **Done when:** zero new specialised tools have been shipped
+    *or* every shipped specialised tool is recorded in an ADR
+    with the criterion it satisfies.
 
 - **M1.6 — Skill loader (Anthropic SKILL.md format).**
   - `skills/loader.py`: parse `SKILL.md` frontmatter (`name`,
@@ -173,9 +205,11 @@ unless noted)
     M1.8, and the Claude-Code compatibility check is documented.
 
 - **M1.7 — First skill: `recon-broad`.**
-  - `skills/recon-broad/SKILL.md` chains subfinder → httpx →
-    nmap, producing a structured `ReconReport` (subdomains, live
-    hosts, open ports, banners).
+  - `skills/recon-broad/SKILL.md` drives the `bash` tool through
+    a documented sequence (subfinder → httpx → nmap), producing
+    a structured `ReconReport` (subdomains, live hosts, open
+    ports, banners). The skill body documents the recipe; the
+    harness simply dispatches each command via `bash`.
   - **Done when:** `jinzo run "enum lab.local"` against the
     docker-compose lab target produces a `ReconReport` carried in
     the trajectory's `outcome_details`, with a fully chain-
@@ -222,9 +256,12 @@ unless noted)
   verified audit trajectory.
 - Sandbox escape harness: hardened config passes all five
   misconfig variants; CI gate is hard.
-- Every shipped tool wrapper carries a Pydantic input + output
-  model, a Hypothesis-fuzz test on the validator, sandbox-mediated
-  exec, and an anti-soliloquy audit binding.
+- The `bash` tool ships satisfying ADR 0006 in full: Pydantic
+  input + output (extra-forbid, frozen, sandbox-bound `output_hash`),
+  Hypothesis-fuzz test on the validator, sandbox-mediated exec,
+  anti-soliloquy audit binding. Any specialised tool added under
+  M1.5's exception window satisfies the same contract and is
+  recorded in an ADR with its criterion.
 - `SKILL.md` format-compatibility outcome documented in ADR 0007
   (pass or explicit deviations).
 - MCP-wrapped `nuclei` flows through the same dispatch path as
@@ -246,9 +283,15 @@ global register at the end of this document):
   CI runners (rootless vs. rootful, cgroup v1 vs. v2). *Mitigation:*
   `make sandbox-doctor` prints a checklist; CI standardises on
   rootless Docker with cgroup v2.
-- *R-1.B* — `nmap` XML schema differences across Kali base
-  versions. *Mitigation:* pin the base image by digest; integration
-  test parses a recorded fixture in addition to live output.
+- *R-1.B* — `bash` tool surface drift: a model issues a command
+  whose hostname is technically in scope but whose flags trigger
+  destructive behaviour (e.g. `nmap --script vuln*` against a
+  fragile target, `sqlmap --os-shell`). *Mitigation:* per-skill
+  binary allowlist + flag denylist enforced in the `bash`
+  validator; the skill's `SKILL.md` is the auditable record of
+  what the operator approved. Kali base image pinned by digest
+  (still relevant for tool-version reproducibility even though we
+  no longer parse XML in-harness).
 - *R-1.C* — MCP Python SDK churn (pre-1.0). *Mitigation:* pin to a
   patch release; hide the SDK behind `mcp/client.py` so any rewrite
   stays local.

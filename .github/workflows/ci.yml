@@ -1,0 +1,100 @@
+# Jinzo CI — lint, typecheck, unit tests on every push.
+#
+# A second job (``sandbox-integration``) runs the M1.2 escape harness
+# on any PR that touches ``src/jinzo/sandbox/``, ``docker/``, or the
+# integration suite itself. Per ``specs/roadmap.md`` Phase 1 exit
+# criterion: "any PR touching sandbox/ runs it in CI."
+
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ── 1. Standard quality gate (no Docker required). ────────────
+  check:
+    name: lint + typecheck + unit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          version: "0.4.x"
+          enable-cache: true
+
+      - name: Resolve dependencies
+        run: uv sync --frozen
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Typecheck
+        run: uv run mypy src/jinzo audit verifiers tools
+
+      - name: Unit tests + coverage gate
+        run: uv run pytest
+
+  # ── 2. Detect touches to the sandbox surface. ─────────────────
+  changes:
+    name: detect sandbox touches
+    runs-on: ubuntu-24.04
+    outputs:
+      sandbox: ${{ steps.filter.outputs.sandbox }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            sandbox:
+              - 'src/jinzo/sandbox/**'
+              - 'docker/**'
+              - 'tests/integration/**'
+              - 'specs/adr/0005-sandbox-tech.md'
+
+  # ── 3. M1.2 escape harness — gated on sandbox-touching changes. ──
+  sandbox-integration:
+    name: sandbox escape harness
+    needs: [check, changes]
+    if: needs.changes.outputs.sandbox == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          version: "0.4.x"
+          enable-cache: true
+
+      - name: Resolve dependencies
+        run: uv sync --frozen
+
+      - name: Verify Docker is available
+        run: |
+          docker version
+          docker info --format '{{.CgroupVersion}}'
+
+      - name: Pull integration image
+        run: docker pull alpine:3.20
+
+      - name: Run sandbox-doctor (advisory)
+        run: uv run python -m jinzo.sandbox._doctor_cli || true
+
+      - name: Run integration suite (M1.1 + M1.2)
+        env:
+          JINZO_INTEGRATION: "1"
+        run: uv run pytest tests/integration/ -m integration --no-cov -v
+
+      - name: Janitor stray sandboxes
+        if: always()
+        run: |
+          docker ps -aq --filter label=jinzo.managed=true | xargs -r docker rm -f

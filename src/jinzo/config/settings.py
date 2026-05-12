@@ -67,6 +67,20 @@ class ToolExecSandboxSettings(BaseModel):
     image: str = "kalilinux/kali-rolling"
     egress_allowlist: list[str] = Field(default_factory=list)
     runtime: Literal["runc", "runsc"] = "runc"
+    # Resource caps applied via cgroups (M1.1). Values are deliberately
+    # tight — recon traffic fits comfortably; a fork-bomb / mem-bomb
+    # from inside the sandbox does not survive.
+    memory_mb: int = 1024
+    cpus: float = 2.0
+    pids: int = 256
+    tmpfs_mb: int = 256
+    network: str = "jinzo-egress"
+    """Project-private bridge network the sandbox attaches to. The
+    egress-proxy sidecar lives on the same bridge."""
+    egress_proxy_url: str | None = None
+    """If set, sandboxes export ``HTTP(S)_PROXY`` pointing here so
+    outbound traffic is forced through tinyproxy. ``None`` means the
+    deny-all default with no proxy egress at all."""
 
 
 class MetaAgentSandboxSettings(BaseModel):

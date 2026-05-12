@@ -48,7 +48,10 @@ dependencies = [
     "opentelemetry-sdk>=1.27,<2.0",
     "opentelemetry-exporter-otlp>=1.27,<2.0",
     # LiteLLM success-callback target; imported lazily by litellm if installed.
-    "langfuse>=2.50,<4.0",
+    # Pinned <3.0: langfuse 3.x dropped the ``sdk_integration`` kwarg that
+    # litellm 1.83 still passes, which crashes the first model call when
+    # the user has LANGFUSE_* keys set. Revisit when litellm catches up.
+    "langfuse>=2.50,<3.0",
     # Audit-log crypto (§9): Ed25519 entry signatures + STH operator key.
     "cryptography>=43.0",
     # Storage (§14): SQLite now, Postgres in server mode, same ORM/migrations.
@@ -57,6 +60,19 @@ dependencies = [
     "alembic>=1.13",
     # Async file I/O for audit log + trajectory writers.
     "aiofiles>=24.1",
+    # SKILL.md YAML frontmatter parsing (§4). Anthropic Agent Skills
+    # use YAML frontmatter; a real parser is the only reasonable
+    # choice given the spec is open and other tools (Claude Code,
+    # Codex CLI) read the same format.
+    "pyyaml>=6.0,<7.0",
+    # MCP Python SDK (§6 Layer B; ADR 0008). Pinned to a tight minor
+    # range — the SDK still moves quickly post-1.0 and we hide it
+    # behind ``jinzo.mcp.client`` so a rewrite stays local (risk R-1.C).
+    "mcp>=1.27,<1.28",
+    # tomli-w writes ``~/.jinzo/skills.toml`` from the ``jinzo skill add``
+    # CLI command (M1.9). Read-side TOML support is in the stdlib
+    # (``tomllib``); only the writer needs an external dep.
+    "tomli-w>=1.0,<2.0",
 ]
 
 [project.scripts]
@@ -76,6 +92,7 @@ dev = [
     "ruff>=0.7",
     "mypy>=1.13",
     "types-aiofiles",
+    "types-PyYAML",
 ]
 
 # ─── Build configuration ──────────────────────────────────────────
@@ -140,12 +157,39 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["S101", "ANN", "PLR2004", "ARG", "S603"]
+# S108 — tests reference /tmp paths in fixtures and sample data.
+# A002 — fakes mirror stdlib APIs (e.g. Process.communicate(input=...)).
+# S607 — integration helpers shell out to ``docker`` on PATH; resolving
+#        an absolute path inside the test harness adds nothing.
+"tests/**/*.py" = ["S101", "ANN", "PLR2004", "ARG", "S603", "S607", "S108", "A002"]
 "tools/**/*.py" = ["T20"]   # CLI scripts may print
 # LiteLLM responses are duck-typed across providers; `Any` is the
 # honest annotation at the boundary. Internal callers see typed
 # CompletionResult / CompletionChunk.
 "src/jinzo/llm/client.py" = ["ANN401"]
+# Sandbox protocol mirrors the stdlib async-context-manager shape:
+# ``__aexit__(exc_type, exc, tb)`` parameters are typed Any by
+# convention — ``BaseException | None`` for exc and a TracebackType
+# for tb would be wrong for a Protocol consumed by arbitrary backends.
+"src/jinzo/sandbox/base.py" = ["ANN401"]
+"src/jinzo/sandbox/docker.py" = ["ANN401"]
+# MCP SDK boundary — the SDK's own types are loosely-typed across
+# versions; we accept ``Any`` at the translation seam and emit
+# wire-stable Jinzo types from that boundary. ``BLE001`` is required
+# because the SDK raises bare ``Exception`` from its async transport
+# layer; the adapter translates those into typed :class:`MCPError`
+# subclasses.
+"src/jinzo/mcp/client.py" = ["ANN401", "BLE001"]
+# Nuclei tool's ``_parse_findings`` is a best-effort parser of the
+# server's structured payload; the field is intentionally untyped at
+# the wire boundary.
+"src/jinzo/mcp/tools/nuclei.py" = ["ANN401"]
+# Agent.run is the harness loop body — sectioned by header comments,
+# but on a single statement-count metric it grows past the default
+# bound. Splitting purely for the count would invent helpers that
+# only serve the linter; M1.4+ will refactor as the loop becomes a
+# real loop.
+"src/jinzo/core/agent.py" = ["PLR0915"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["jinzo", "verifiers", "audit"]

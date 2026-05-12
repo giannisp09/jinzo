@@ -1,0 +1,107 @@
+# Jinzo lab fixtures — vulnerable-by-design targets and the egress
+# proxy used by the LocalDocker sandbox.
+#
+# Two networks:
+#
+#   * jinzo-lab     — the targets live here; reachable only by sandboxes
+#                     whose engagement scope explicitly allowlists
+#                     ``lab.local``.
+#   * jinzo-egress  — the project-private bridge that all Layer-A
+#                     sandboxes attach to. Default-deny; the
+#                     ``egress-proxy`` sidecar (tinyproxy + iptables) is
+#                     the *only* path off this bridge.
+#
+# Up everything:   docker compose -f docker/lab/docker-compose.yml up -d
+# Down everything: docker compose -f docker/lab/docker-compose.yml down
+#
+# See specs/roadmap.md §"Phase 1 — M1.1" for the rationale and
+# specs/adr/0005-sandbox-tech.md for why this is Docker-on-rails for v1
+# rather than the eventual microVM Layer-B sandbox.
+
+name: jinzo-lab
+
+networks:
+  jinzo-lab:
+    name: jinzo-lab
+    driver: bridge
+    internal: true                # no host route — targets cannot phone home
+    labels:
+      jinzo.role: lab-target-net
+  jinzo-egress:
+    name: jinzo-egress
+    driver: bridge
+    # Not internal — the egress-proxy needs an outbound route. The
+    # iptables rules in ``egress-proxy/entrypoint.sh`` enforce the
+    # deny-all + allowlist policy at the proxy itself; sandboxes on
+    # this bridge have no default route of their own and reach the
+    # outside world only via HTTP_PROXY → egress-proxy.
+    driver_opts:
+      com.docker.network.bridge.name: jinzo-egress
+    labels:
+      jinzo.role: egress-bridge
+
+services:
+  # ── Lab target — OWASP Juice Shop. Reachable only from inside
+  #    jinzo-lab; M1.7 (recon-broad) and M1.8 (recon-narrow) drive
+  #    skills against this target.
+  juice-shop:
+    image: bkimminich/juice-shop:v17.1.1
+    container_name: jinzo-lab-juice-shop
+    restart: unless-stopped
+    networks:
+      jinzo-lab:
+        aliases:
+          - lab.local
+          - juice.lab.local
+    expose:
+      - "3000"
+    labels:
+      jinzo.role: lab-target
+      jinzo.target: juice-shop
+    read_only: false              # Juice Shop writes to its own data dir
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: 512m
+
+  # ── Egress proxy — the *only* path out of the jinzo-egress bridge.
+  #    tinyproxy applies an allowlist (``ALLOWED_HOSTS``); iptables
+  #    rules pinned in entrypoint.sh enforce default-deny so a sandbox
+  #    cannot bypass tinyproxy and dial out directly.
+  egress-proxy:
+    build:
+      context: ../egress-proxy
+    container_name: jinzo-egress-proxy
+    restart: unless-stopped
+    networks:
+      jinzo-egress:
+        aliases:
+          - proxy.jinzo.internal
+    cap_add:
+      - NET_ADMIN              # required for iptables in the proxy ns
+      - NET_RAW
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # Default allowlist: empty → deny-all. Override at run-time:
+      #   ALLOWED_HOSTS="scope.example.com,*.scope.example.com"
+      ALLOWED_HOSTS: "${JINZO_EGRESS_ALLOWED_HOSTS:-}"
+      ALLOWED_PORTS: "${JINZO_EGRESS_ALLOWED_PORTS:-80,443}"
+      LISTEN_PORT: "8118"
+    expose:
+      - "8118"
+    healthcheck:
+      test:
+        - "CMD"
+        - "sh"
+        - "-c"
+        - "nc -z 127.0.0.1 8118"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    labels:
+      jinzo.role: egress-proxy
