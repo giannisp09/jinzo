@@ -1,8 +1,12 @@
 """Typer command surface for Jinzo.
 
-Hosts ``jinzo run``, ``jinzo repl``, ``jinzo tui``, ``jinzo skill ...``,
-``jinzo trace ...``, ``jinzo eval ...``, ``jinzo data ...``, and
-``jinzo evolve ...`` subcommands. Each command is a thin wrapper around
-a harness function returning Pydantic models, so server mode can expose
-the same operations without rewrites (tech-stack.md §13).
+Hosts ``jinzo run``, ``jinzo trace show``, and
+``jinzo trace replay --mode trace`` for Phase 0; Phase 1 adds tool
+subcommands; Phase 5 adds ``jinzo evolve``. The ``jinzo`` console
+script in ``pyproject.toml`` resolves to the :data:`app` re-exported
+here.
 """
+
+from jinzo.cli.main import app, trace_app
+
+__all__ = ["app", "trace_app"]

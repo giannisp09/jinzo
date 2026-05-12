@@ -1,0 +1,26 @@
+# tinyproxy.conf template — rendered by entrypoint.sh.
+#
+# The entrypoint expands ALLOWED_HOSTS into a Filter file and appends
+# ConnectPort directives for ALLOWED_PORTS. With no allowlist tinyproxy
+# is configured to reject every CONNECT (FilterDefaultDeny + a filter
+# that matches nothing).
+
+User tinyproxy
+Group tinyproxy
+Port @@LISTEN_PORT@@
+Listen 0.0.0.0
+Timeout 600
+MaxClients 64
+StartServers 4
+LogLevel Info
+
+# Logging to stdout for ``docker logs``.
+LogFile "/dev/stdout"
+PidFile "/tmp/tinyproxy.pid"
+
+# Disable directory listing on errors; do not leak the server identity.
+DisableViaHeader Yes
+ViaProxyName "jinzo-egress"
+
+# No anonymization beyond what tinyproxy already strips.
+# ConnectPort and Filter directives are appended by entrypoint.sh.

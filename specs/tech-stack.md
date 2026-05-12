@@ -139,37 +139,69 @@ harness compresses and returns it; the sandbox is destroyed.
 filesystem isolation, sandbox isolation, result compression to
 ≤2,000 tokens.
 
-## 6. Tool system — native Python + MCP
+## 6. Tool system — bash-first, MCP for breadth
 
-**Two layers.**
+**One default tool: `bash`.** The Kali tool ecosystem is
+combinatorially large (nmap, ffuf, sqlmap, nuclei, amass, subfinder,
+httpx, masscan, hydra, john, hashcat …) and any per-binary Pydantic
+wrapper is N times the maintenance burden of the wrapper that
+already covers all of them. The model is the right place to know
+which flags to pass to nmap; the harness is the right place to
+enforce *that* the call lands inside the sandbox, *that* its output
+carries a tamper-evident hash, and *that* its targets are inside
+engagement scope. The `bash` tool covers all three. Anthropic's
+framing applies — "intelligence lives in the model, the harness is
+a dumb loop"; over-wrapping the tool surface fights it.
 
-**Layer A: Native Python tool wrappers** for tools with stable Python
-libs. Each wrapper exposes (1) a Pydantic input model that doubles as
-the LLM tool schema and security guard, (2) a Pydantic output model
-parsing structured tool output, (3) an execution adapter that runs
-inside the sandbox.
+**Layer A: the `bash` tool.** A single wrapper that:
 
-| Tool       | Strategy                       | Output flag             |
-|------------|--------------------------------|-------------------------|
-| nmap       | `python-libnmap` + XML parse   | `-oX -`                 |
-| nuclei     | subprocess + JSONL stream      | `-jsonl`                |
-| ffuf       | subprocess + JSON              | `-of json -o -`         |
-| sqlmap     | subprocess + session.json      | `--output-dir`          |
-| amass      | subprocess + JSONL             | `-json`                 |
-| httpx (PD) | subprocess + JSONL             | `-json`                 |
-| subfinder  | subprocess + JSONL             | `-oJ`                   |
+- Takes a Pydantic input — `argv: list[str]` (the model emits a list,
+  never a shell string; the harness never invokes a shell), optional
+  `cwd`, `timeout_s`, `stdin`.
+- Runs the call in the engagement-scoped sandbox (tech-stack.md §11
+  Layer A) via the `Sandbox` Protocol's `exec`.
+- Returns a Pydantic output that inherits `ToolOutput` from
+  `tools/base.py`: `output_hash`, `exit_code`, `duration_ms`,
+  `timed_out`, `stdout`, `stderr`. The hash is the
+  `sha256(stdout || stderr || exit_code)` binding the sandbox emits;
+  replay re-checks it against the recorded blob.
+- Performs the security work in the validator: scope check on any
+  hostname or CIDR mentioned in `argv`, optional binary
+  allowlist/denylist per skill, timeout caps, refusal of obvious
+  shell-metacharacter patterns that suggest the model is trying to
+  reach a shell interpreter.
+- Has a Hypothesis property test on the input validator (CLAUDE.md
+  hard rule).
 
-**Stateful tool sessions** (the EnIGMA insight): `gdb`, `msfconsole`,
-`sqlmap` interactive, `nc` are exposed as persistent shell sessions
-that span multiple agent turns, not one-shot subprocess calls.
+**When a separate tool *is* warranted.** Three legitimate reasons,
+listed because they are the only ones — adding a fourth requires an
+ADR:
 
-**Anti-soliloquy guard:** the harness refuses to let the model
-"fabricate" tool output. Every tool result must carry a sandbox-
-emitted hash; the loop rejects any synthetic observation.
+1. **Persistent stateful sessions** (the EnIGMA pattern): `gdb`,
+   `msfconsole`, `sqlmap` interactive, `nc`. These tools have
+   process state that survives across multiple agent turns, which
+   one-shot bash calls cannot express. They are exposed as their
+   own `Tool` so the harness can manage the session lifecycle.
+2. **Structured-output parsing the model demonstrably mishandles.**
+   Only after evidence — not preemptively. The bias is to let the
+   model parse `nmap -oX -` itself; if a smoke run shows it can't,
+   add a focused parser tool that reads a file path produced by
+   `bash` and emits a typed Pydantic record.
+3. **Anything `bash` cannot express.** Binary protocols with no CLI
+   surface; libraries with stateful Python objects we need to keep
+   in-process.
+
+**Anti-soliloquy guard.** Every tool result — `bash` or otherwise —
+carries a sandbox-emitted hash; the loop rejects any synthetic
+observation, and `trace replay --verify` re-derives the hash from
+the recorded blob.
 
 **Layer B: MCP for everything else.** Use the official `mcp` Python
 SDK with `FastMCP`. Default transport: **stdio** for local CLI;
-**streamable HTTP** for server mode.
+**streamable HTTP** for server mode. MCP-routed tools satisfy the
+same `Tool` Protocol contract (Pydantic in/out, sandbox-mediated
+exec, anti-soliloquy hash) and dispatch through the same registry as
+native ones.
 
 ## 7. Verifier framework — first invariant directory
 
@@ -787,7 +819,8 @@ jinzo/
 ├── docker/                        # custom Kali image, egress-proxy
 ├── tools/
 │   └── check_invariants.py        # CI guard
-├── docs/adr/
+├── specs/                         # mission, tech-stack, roadmap, ADRs
+│   └── adr/
 └── tests/
     ├── unit/
     ├── integration/
@@ -813,7 +846,7 @@ read-write.
 | Harness core     | Custom ~200-LOC loop                                  | Verifiability + model-agnosticism                       |
 | Skills           | Anthropic Agent Skills (SKILL.md folders)             | Open spec; portable                                     |
 | Sub-agents       | Sandbox-isolated, message-routed via orchestrator     | Anthropic multi-agent isolation + OS-level safety       |
-| Tools            | Native Python + MCP                                   | Stable libs where they exist; MCP for breadth           |
+| Tools            | bash-first; MCP for breadth                           | One wrapper covers Kali combinatorics; specialise only for stateful sessions / unparseable output |
 | Verifiers        | Async `Verifier` Protocol; INVARIANT directory        | Inspect AI / Weave / SWE-Gym lineage; protect fitness   |
 | Trajectories     | JSONL `jinzo.trajectory.v1`                           | RLVR-ready; TRL projections                            |
 | Audit log        | Hash-chained + Ed25519 + STH + DSSE; INVARIANT        | RFC 6962 / Sigstore / in-toto; protect accountability   |
@@ -839,7 +872,7 @@ read-write.
 - **HyperAgents license is CC-BY-NC-SA-4.0** (non-commercial,
   share-alike). We DO NOT vendor their code; we read it as reference
   and reimplement under our chosen license. Cite in
-  `docs/adr/0005-evolution-loop.md`.
+  `specs/adr/0005-evolution-loop.md`.
 - **CAI source-available license** prohibits vendoring; reference only.
 - **LiteLLM moves fast** — pin a minor version; review release notes;
   Anthropic beta headers and OpenAI Responses-API routing shift

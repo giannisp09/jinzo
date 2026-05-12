@@ -3,9 +3,10 @@
 You are working on Jinzo, a verifiable model-agnostic cybersecurity
 agent harness. Before doing anything, read in this order:
 
-1. docs/mission.md — vision, principles, v1 success criteria
-2. docs/tech-stack.md — every architectural decision with rationale
-3. docs/roadmap.md — phased plan; we're currently in Phase <N>
+1. specs/mission.md — vision, principles, v1 success criteria
+2. specs/tech-stack.md — every architectural decision with rationale
+3. specs/roadmap.md — phased plan; we're currently in Phase <N>
+4. specs/adr/ — architectural decision records (one per non-obvious choice)
 
 ## Hard rules (non-negotiable)
 
@@ -20,8 +21,8 @@ agent harness. Before doing anything, read in this order:
 
 ## Current phase
 
-Phase 0 — foundations. Working through the deliverables in
-docs/roadmap.md §"Phase 0".
+Phase 1 — sandbox + tools + skills. Phase 0 is complete; working
+through the deliverables in specs/roadmap.md §"Phase 1".
 
 ## Style
 
